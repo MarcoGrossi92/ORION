@@ -25,6 +25,7 @@ program atomic_write
   call vtk_in_place
   call vtk_failure
   call vtk_fewer_blocks
+  call vtk_other_output
   call links_and_pipes
   call cleaning
   call outside_writer
@@ -203,6 +204,23 @@ contains
     call check(put_vtk(1._R8P, 'true', 3) == 0 .and. put_vtk(2._R8P, 'true', 1) == 0, 'vtk: from 3 blocks to 1')
     call check(holds('f.vtm fBlock1.b.vts other.vts') .and. vtk_value() == 2._R8P, 'vtk: no file of the old blocks is left')
   end subroutine vtk_fewer_blocks
+
+  ! The .vtm of a numbered output put back under the name of another one, as for a restart: the files that it lists belong to
+  ! the numbered output, whose .vtm is still there
+  subroutine vtk_other_output
+    type(orion_data)  :: o
+    character(len=10) :: names
+    call fresh
+    call field(o, 5._R8P, 2)
+    names = 'v1 v2'
+    o%vtk%format = 'raw'
+    call check(vtk_write_structured_multiblock(orion=o, vtspath=D//'/f2', vtmpath=D//'/f2', varnames=names) == 0, &
+               'vtk other output: the numbered output')
+    call sh('cp '//D//'/f2.vtm '//D//'/f.vtm')
+    call check(put_vtk(1._R8P, 'true', 2) == 0 .and. put_vtk(2._R8P, 'true', 2) == 0, 'vtk other output: writes')
+    call check(holds('f.vtm f2.vtm f2Block1.vts f2Block2.vts fBlock1.b.vts fBlock2.b.vts') .and. vtk_value() == 2._R8P, &
+               'vtk other output: the files of the numbered output stay')
+  end subroutine vtk_other_output
 
   subroutine links_and_pipes
     call fresh

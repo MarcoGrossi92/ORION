@@ -11319,6 +11319,7 @@ contains
   character(len=:), allocatable     :: part         ! name of the .vtm while it is written
   character(len=6)                  :: ext          ! end of the names of the block files written: '.vts' or '.b.vts'
   logical                           :: in_place, sync
+  logical                           :: own          ! the .vtm on disk lists block files of this output
   !---------------------------------------------------------------------------------------------------------------------------------
 
   !---------------------------------------------------------------------------------------------------------------------------------
@@ -11377,10 +11378,13 @@ contains
   ! The set of block files that the .vtm on disk lists is written over only by a write in place
   call listed_files(trim(vtmpath)//'.vtm', oldfiles)
   ext = '.vts'
+  own = .true.
   if (any(oldfiles == newvtspath//trim(orion%block(1)%name)//'.b.vts')) then
     if (in_place) ext = '.b.vts'
   elseif (any(oldfiles == newvtspath//trim(orion%block(1)%name)//'.vts')) then
     if (.not.in_place) ext = '.b.vts'
+  else
+    own = .false.
   endif
   ! Block writing
   ierr = 0
@@ -11540,8 +11544,9 @@ contains
   endif
   if (ierr /= 0) then
     call drop_blocks(nb)
-  elseif (.not.in_place) then
-    ! The block files of this output that no .vtm lists any more
+  elseif (own .and. .not.in_place) then
+    ! The block files of this output that its .vtm does not list any more. A .vtm that listed those of another output, as the
+    ! one of a numbered solution put back for a restart, gives none to remove
     do b = 1, size(oldfiles)
       if (any(vtsfiles == oldfiles(b))) cycle
       if (index(oldfiles(b), newvtspath) /= 1) cycle
