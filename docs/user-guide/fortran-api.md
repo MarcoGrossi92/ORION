@@ -655,6 +655,47 @@ three coordinates, the same in every block, and the variables of the blocks are 
 of one coordinate, of blocks with a different number of coordinates, or a block without a mesh, gives the return value 1, with
 a message on the standard error and no file.
 
+### How a File Takes Its Place
+
+The three writers write a file as `<stem>.part.<ext>`, close it, force it to the disk (`fsync`) and rename it over its final
+name. The final name holds the previous complete file until then, and the new complete one after it: for a program that
+reads or copies it during the write, and after a killed run, a full disk or a crash of the machine. A write that fails
+returns a nonzero value and leaves the previous file. Both files are on the disk for a moment, so the write needs free
+space for a second copy.
+
+The last argument of the writers, the optional `mode`, chooses:
+
+| `mode` | the write |
+|---|---|
+| `'true'` (default, also `''`) | temporary file, `fsync`, rename |
+| `'nosync'` | temporary file and rename: only a crash of the machine can leave a file whose data had not reached the disk |
+| `'false'` | the final file is written in place: no second copy, and an interrupted write leaves it broken |
+
+A final name that is a symbolic link, a pipe or a device is written in place.
+
+A VTK output is several files. The block files have two sets of names, `<block>.vts` and `<block>.b.vts`: a write fills the
+set that the `.vtm` on disk does not list, replaces the `.vtm`, and removes the files that only the old one listed. A program
+that opens a block file by its name takes the name from the `.vtm`; `vtk_read_structured_multiblock` does, and returns the same
+block names for both sets. With `'false'` the set that the `.vtm` lists is written in place.
+
+A program with its own writer uses the module `Lib_AtomicFile`:
+
+```fortran
+use Lib_AtomicFile
+part = atomic_part_name('OUTPUT/x.bin', mode)
+open(newunit=u, file=part, form='unformatted', access='stream', status='replace', iostat=err)
+if (err == 0) write(u, iostat=err) x
+if (err == 0) close(u, iostat=err)
+if (err == 0) then
+  err = atomic_commit(part, 'OUTPUT/x.bin', mode)   ! 0, or the errno
+else
+  call atomic_abort(part, 'OUTPUT/x.bin')
+endif
+```
+
+`atomic_clean('OUTPUT/field')` removes the temporary files that a killed run left for the outputs whose names begin with
+`field`, numbered or not.
+
 ## Multi-Block Data
 
 ORION natively supports multi-block structured grids:

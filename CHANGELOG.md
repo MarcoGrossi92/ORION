@@ -9,6 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Changes on `main` since `v2.2.0`.
 
+### Added
+
+- The writers put a complete file in the place of the previous one: a Tecplot,
+  PLOT3D or `.vtm` file is written as `<stem>.part.<ext>`, closed, forced to the
+  disk (`fsync`) and renamed over its final name. A reader, a killed run, a full
+  disk or a crash of the machine never meets a file written in part, and a write
+  that fails leaves the previous file.
+- Optional last argument `mode` of `tec_write_structured_multiblock`,
+  `p3d_write_multiblock` and `vtk_write_structured_multiblock`: `'true'` (the
+  default), `'nosync'` (without the `fsync`) or `'false'` (the final file is
+  written in place, as before: no disk space for a second copy is needed).
+- Module `Lib_AtomicFile`, for the writers outside ORION: `atomic_part_name`,
+  `atomic_commit`, `atomic_abort`, and `atomic_clean`, which removes the
+  temporary files that a killed run left.
+
+### Changed
+
+- `vtk_write_structured_multiblock` writes the block files in two sets in turn,
+  `<block>.vts` and `<block>.b.vts`: the set that the `.vtm` on disk does not
+  list is written first, then the `.vtm` is replaced, then the files that only
+  the old one listed are removed. A program that opens a block file by its name
+  takes the name from the `.vtm`. `vtk_read_structured_multiblock` returns the
+  same block names for both sets.
+
+### Fixed
+
+- `vtk_write_structured_multiblock` returns the status of the close of the
+  `.vtm` file, where a full disk shows; an error in the close stopped the
+  program.
+
 ## [2.2.0] - 2026-11-11
 
 ### Changed
