@@ -4734,6 +4734,8 @@ contains
         E_IO = 1
         write (stderr,'(A)')' bad var_type = '//var_type
         write (stderr,'(A)')' N_Byte = '//trim(str(n=vtk(rf)%N_Byte))//' N_v = '//trim(str(n=N_v))
+        close(unit=vtk(rf)%ua)
+        close(unit=vtk(rf)%u)
         return
       endselect
     enddo
@@ -4959,7 +4961,11 @@ contains
   vtm%indent = vtm%indent - 2
   write(unit=vtm%u,fmt='(A)',iostat=E_IO)repeat(' ',vtm%indent)//'</vtkMultiBlockDataSet>'
   write(unit=vtm%u,fmt='(A)',iostat=E_IO)'</VTKFile>'
-  close(unit=vtm%u)
+  if (E_IO == 0) then
+    close(unit=vtm%u,iostat=E_IO)
+  else
+    close(unit=vtm%u)
+  endif
   return
   !---------------------------------------------------------------------------------------------------------------------------------
   endfunction VTM_END_XML
@@ -11271,14 +11277,21 @@ contains
   end function VTK_END_XML_READ
 
 
-  function vtk_write_structured_multiblock(vtspath,vtmpath,orion,varnames,time,cycle,fldnames,fldvalues) result(E_IO)
+  function vtk_write_structured_multiblock(vtspath,vtmpath,orion,varnames,time,cycle,fldnames,fldvalues,mode) result(E_IO)
   !---------------------------------------------------------------------------------------------------------------------------------
   !> Function to write multi-block structured data in a VTS folder
   !> The optional time, cycle and named scalars (fldnames, fldvalues) are written as the field data TIME, CYCLE and
   !> fldnames(i) of every .vts file. fldnames and fldvalues go together and have the same size, and no name is blank:
   !> otherwise the function returns 1 and writes nothing.
+  !> The block files are <vtspath><block>.vts or <vtspath><block>.b.vts, in turn: a call writes the set that the .vtm on disk
+  !> does not list, puts the new .vtm in the place of the old one, and removes the block files that only the old one listed. The
+  !> .vtm lists one complete set at any time, and a write that fails leaves it, and its block files, as they were. The optional
+  !> mode is 'true' (default), 'nosync' or 'false', as in Lib_AtomicFile; with 'false' the .vtm and the block files that it
+  !> lists are written in place. Another value: the function returns 1 and writes nothing.
   !---------------------------------------------------------------------------------------------------------------------------------
   use Lib_ORION_data
+  use Lib_AtomicFile, only: atomic_mode_valid, atomic_in_place, atomic_part_name, atomic_commit, atomic_abort, sync_path, &
+                            remove_path
   use strings, only: parse, simplified_relative_path
   implicit none
   type(orion_data), intent(inout)        :: orion
@@ -11288,6 +11301,7 @@ contains
   integer(I4P), intent(in), optional     :: cycle    ! step number, written as the field data CYCLE
   character(len=*), intent(in), optional :: fldnames(:)
   real(R8P), intent(in), optional        :: fldvalues(:)
+  character(len=*), intent(in), optional :: mode
   real(R8P), allocatable            :: X(:), Y(:), Z(:)
   ! Index of the open block file: each block file is closed before the next one is opened
   integer(I4P)                      :: mf, b, s, ifld
@@ -11301,6 +11315,11 @@ contains
   character(len=len_trim(varnames)) :: varname(200)
   character(len=:), allocatable     :: newvtspath   ! prefix of the block files as the .vtm lists them, from its directory
   character(len=:), allocatable     :: vtsfiles(:)  ! the block files as the .vtm lists them
+  character(len=:), allocatable     :: oldfiles(:)  ! the block files that the .vtm on disk lists
+  character(len=:), allocatable     :: part         ! name of the .vtm while it is written
+  character(len=6)                  :: ext          ! end of the names of the block files written: '.vts' or '.b.vts'
+  logical                           :: in_place, sync
+  logical                           :: own          ! the .vtm on disk lists block files of this output
   !---------------------------------------------------------------------------------------------------------------------------------
 
   !---------------------------------------------------------------------------------------------------------------------------------
@@ -11320,6 +11339,13 @@ contains
       return
     endif
   endif
+  if (.not.atomic_mode_valid(mode)) then
+    E_IO = 1
+    return
+  endif
+  in_place = atomic_in_place(mode)
+  sync = .not.in_place
+  if (sync .and. present(mode)) sync = (trim(mode) /= 'nosync')
   nb = size(orion%block)
   ndir = size(orion%block(1)%mesh,1)
   Nvar = 0
@@ -11348,6 +11374,18 @@ contains
   location = 'cell'
   if (orion%vtk%node) location = 'node'
   call parse(varnames,' ',varname(1:Nvar))
+  newvtspath = trim(simplified_relative_path(vtmpath,vtspath))
+  ! The set of block files that the .vtm on disk lists is written over only by a write in place
+  call listed_files(trim(vtmpath)//'.vtm', oldfiles)
+  ext = '.vts'
+  own = .true.
+  if (any(oldfiles == newvtspath//trim(orion%block(1)%name)//'.b.vts')) then
+    if (in_place) ext = '.b.vts'
+  elseif (any(oldfiles == newvtspath//trim(orion%block(1)%name)//'.vts')) then
+    if (.not.in_place) ext = '.b.vts'
+  else
+    own = .false.
+  endif
   ! Block writing
   ierr = 0
   do b = 1, nb
@@ -11378,10 +11416,13 @@ contains
                 lbound(orion%block(b)%vars,4) <= 1 .and. ubound(orion%block(b)%vars,4) >= ck
       if (surface) nnvar = ci*cj*ck
     endif
-    E_IO = VTK_INI_XML(cf=mf,output_format=orion%vtk%format, filename=trim(vtspath)//trim(orion%block(b)%name)//'.vts', &
+    E_IO = VTK_INI_XML(cf=mf,output_format=orion%vtk%format, filename=trim(vtspath)//trim(orion%block(b)%name)//trim(ext), &
                        mesh_topology='StructuredGrid', nx1=0, nx2=nx2, ny1=0, ny2=ny2, nz1=0, nz2=nz2)
     ! A file that cannot be opened is the error of the call: nothing is open, and the next blocks are not written
-    if (E_IO /= 0) return
+    if (E_IO /= 0) then
+      call drop_blocks(b-1)
+      return
+    endif
     if (present(time) .or. present(cycle) .or. present(fldnames)) then
       E_IO = VTK_FLD_XML(fld_action='open')
       call note(E_IO)
@@ -11461,26 +11502,58 @@ contains
     E_IO = VTK_END_XML()
     call note(E_IO)
     endassociate
+    if (sync .and. ierr == 0) call note(sync_path(trim(vtspath)//trim(orion%block(b)%name)//trim(ext)))
+    ! A block file that failed: the .vtm keeps the previous set
+    if (ierr /= 0 .and. .not.in_place) then
+      call drop_blocks(b)
+      E_IO = ierr
+      return
+    endif
   enddo
 
-  newvtspath = trim(simplified_relative_path(vtmpath,vtspath))
   ! The block files are listed in one call, so that their DataSet elements take the indices 0 to nb-1 (one call per block gave
   ! every block the index 0, and a VTK reader then keeps none of them)
-  allocate(character(len=len(newvtspath)+len(orion%block(1)%name)+4) :: vtsfiles(1:nb))
+  allocate(character(len=len(newvtspath)+len(orion%block(1)%name)+len(ext)) :: vtsfiles(1:nb))
   do b = 1, nb
-    vtsfiles(b) = trim(newvtspath)//trim(orion%block(b)%name)//'.vts'
+    vtsfiles(b) = trim(newvtspath)//trim(orion%block(b)%name)//trim(ext)
   enddo
 
-  E_IO = VTM_INI_XML(trim(vtmpath)//'.vtm')
-  if (E_IO /= 0) return
+  part = atomic_part_name(trim(vtmpath)//'.vtm', mode)
+  E_IO = VTM_INI_XML(part)
+  if (E_IO /= 0) then
+    call drop_blocks(nb)
+    return
+  endif
   E_IO = VTM_BLK_XML(block_action='open')
   call note(E_IO)
-  E_IO = VTM_WRF_XML(flist=vtsfiles)
+  if (ext == '.b.vts') then
+    ! The names of the blocks, which the reader cannot take from the names of the files of this set
+    E_IO = VTM_WRF_XML(nlist=[(orion%block(b)%name, b=1,nb)], flist=vtsfiles)
+  else
+    E_IO = VTM_WRF_XML(flist=vtsfiles)
+  endif
   call note(E_IO)
   E_IO = VTM_BLK_XML(block_action='close')
   call note(E_IO)
   E_IO = VTM_END_XML()
   call note(E_IO)
+  if (ierr == 0) then
+    call note(atomic_commit(part, trim(vtmpath)//'.vtm', mode))
+  else
+    call atomic_abort(part, trim(vtmpath)//'.vtm')
+  endif
+  if (ierr /= 0) then
+    call drop_blocks(nb)
+  elseif (own .and. .not.in_place) then
+    ! The block files of this output that its .vtm does not list any more. A .vtm that listed those of another output, as the
+    ! one of a numbered solution put back for a restart, gives none to remove
+    do b = 1, size(oldfiles)
+      if (any(vtsfiles == oldfiles(b))) cycle
+      if (index(oldfiles(b), newvtspath) /= 1) cycle
+      if (index(oldfiles(b)(len(newvtspath)+1:), '/') > 0) cycle
+      call remove_path(trim(vtspath)//oldfiles(b)(len(newvtspath)+1:))
+    enddo
+  endif
   ! The status of the call is the first that failed, not that of the last call
   E_IO = ierr
 
@@ -11491,8 +11564,55 @@ contains
       if (status /= 0 .and. ierr == 0) ierr = status
     end subroutine note
 
+    ! Remove the first n block files of a write that failed, which no .vtm lists; those written in place stay
+    subroutine drop_blocks(n)
+      integer(I4P), intent(in) :: n
+      integer(I4P) :: i
+      if (in_place) return
+      do i = 1, n
+        call remove_path(trim(vtspath)//trim(orion%block(i)%name)//trim(ext))
+      enddo
+    end subroutine drop_blocks
+
   !---------------------------------------------------------------------------------------------------------------------------------
   end function vtk_write_structured_multiblock
+
+  subroutine listed_files(vtm_file, files)
+  !---------------------------------------------------------------------------------------------------------------------------------
+  !> The files that the DataSet elements of a .vtm list, as it writes them; none for a .vtm that does not exist or cannot be read
+  !---------------------------------------------------------------------------------------------------------------------------------
+  use strings, only: read_whole_line
+  character(len=*), intent(in)               :: vtm_file
+  character(len=:), allocatable, intent(out) :: files(:)
+  character(len=:), allocatable :: line
+  integer(I4P) :: nu, err, pass, n, longest, first, last, st
+  !---------------------------------------------------------------------------------------------------------------------------------
+
+  !---------------------------------------------------------------------------------------------------------------------------------
+  open(newunit=nu,file=vtm_file,action='read',status='old',iostat=err)
+  if (err /= 0) then
+    allocate(character(len=1) :: files(0))
+    return
+  endif
+  n = 0 ; longest = 1
+  do pass = 1, 2
+    if (pass == 2) allocate(character(len=longest) :: files(n))
+    rewind(nu)
+    n = 0
+    do
+      call read_whole_line(nu, line, err)
+      if (err /= 0) exit
+      if (index(line,'<DataSet') == 0) cycle
+      call attribute_value(line, 'file', first, last, st)
+      if (st /= 0) cycle
+      n = n + 1
+      longest = max(longest, last-first+1)
+      if (pass == 2) files(n) = line(first:last)
+    enddo
+  enddo
+  close(nu)
+  !---------------------------------------------------------------------------------------------------------------------------------
+  end subroutine listed_files
 
   logical function node_bounds(orion, b, ndir)
   !---------------------------------------------------------------------------------------------------------------------------------
@@ -11546,6 +11666,8 @@ contains
   logical, intent(out), optional         :: fldfound(:)
   integer(I4P)                      :: b, s, i, j, k
   integer(I4P)                      :: Nblocks,nn,nu,nc,n,ndir
+  integer(I4P)                      :: first, last  ! where the attribute name of a DataSet is
+  logical, allocatable              :: second(:)    ! the block file is one of the second set, <block>.b.vts
   integer(I4P)                      :: nx1, nx2, ny1, ny2, nz1, nz2, ny1_real, ny2_real, nz1_real, nz2_real
   integer(I4P)                      :: err, start, start_pos, end_pos, pass
   integer                           :: st             ! the status of attribute_value
@@ -11633,6 +11755,13 @@ contains
           exit
         endif
         orion%block(Nblocks)%name = line(start_pos:end_pos-1)
+        ! A file of the second set of vtk_write_structured_multiblock, <block>.b.vts with name="<block>": the block keeps the
+        ! name that it has in the first set
+        second(Nblocks) = .false.
+        if (end_pos-start_pos > 2) then
+          call attribute_value(line, 'name', first, last, st)
+          if (st == 0) second(Nblocks) = ends_with(line(start_pos:end_pos-1), line(first:last)//'.b')
+        endif
       endif
     enddo
     if (err == 0 .and. Nblocks == 0) err = 1
@@ -11641,6 +11770,7 @@ contains
       ! The blocks of an earlier read into the same object, also of one that failed, give way to those of the file
       if (allocated(orion%block)) deallocate(orion%block)
       allocate(orion%block(1:Nblocks))
+      allocate(second(1:Nblocks))
     endif
   enddo
   close(nu)
@@ -11786,8 +11916,17 @@ contains
   do s = 1, size(varnames)-1
     orion%varnames(ndir+s) = trim(varnames(s+1))
   enddo
+  do b = 1, Nblocks
+    if (second(b)) orion%block(b)%name = orion%block(b)%name(:len_trim(orion%block(b)%name)-2)
+  enddo
 
   contains
+
+    pure logical function ends_with(text, end)
+      character(len=*), intent(in) :: text, end
+      ends_with = .false.
+      if (len(text) >= len(end)) ends_with = (text(len(text)-len(end)+1:) == end)
+    end function ends_with
 
     subroutine close_block
     !-------------------------------------------------------------------------------------------------------------------------------

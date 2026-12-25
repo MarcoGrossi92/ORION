@@ -5,6 +5,7 @@ module Lib_PLOT3D
   use, intrinsic:: ISO_FORTRAN_ENV, only: stdout => OUTPUT_UNIT, stderr => ERROR_UNIT
   use IR_Precision
   use Lib_ORION_data
+  use Lib_AtomicFile, only: atomic_mode_valid, atomic_part_name, atomic_commit, atomic_abort
   implicit none
   private
 
@@ -52,13 +53,46 @@ contains
   !                   and for a format other than 'ascii', since a PLOT3D file is written in ASCII only; the iostat of a
   !                   failed open, write or close, with a message).
   ! A name with no extension gets the extension .p3d.
-  function p3d_write_multiblock(orion,filename) result(err)
+  ! [in]  mode     Optional: how the file takes the place of the previous one, 'true' (default), 'nosync' or 'false', as in
+  !                Lib_AtomicFile; another value: 1, nothing is written. Unless it is 'false', a write that fails leaves the
+  !                previous file as it was.
+  function p3d_write_multiblock(orion,filename,mode) result(err)
     implicit none
     type(orion_data), intent(in)              :: orion
     character(len=*), intent(in)              :: filename
+    character(len=*), intent(in), optional    :: mode
+    integer :: err
+    character(len=:), allocatable :: name, part   ! final name, and name of the file while it is written
+
+    if (.not.atomic_mode_valid(mode)) then
+      write(stderr,'(A)') 'PLOT3D WRITE ERROR: mode "'//trim(mode)//'" is not true, nosync or false. Nothing is written.'
+      err = 1
+      return
+    endif
+    ! A name with no extension (the extension of the file, not a dot of a directory of the path) gets .p3d
+    name = trim(filename)
+    if (index(name(index(name,'/',back=.true.)+1:),'.') == 0) name = name//'.p3d'
+    part = atomic_part_name(name, mode)
+    err = write_file(orion, part)
+    if (err /= 0) then
+      call atomic_abort(part, name)
+      return
+    endif
+    err = atomic_commit(part, name, mode)
+    if (err /= 0) then
+      write(stderr,'(A,I0,A)') 'PLOT3D WRITE ERROR: the file written cannot take its name (errno = ', err, ').'
+      write(stderr,'(A)') 'File: '//name
+    endif
+  endfunction p3d_write_multiblock
+
+
+  ! Write the file of p3d_write_multiblock under the name given, and close it.
+  function write_file(orion,name) result(err)
+    implicit none
+    type(orion_data), intent(in)              :: orion
+    character(len=*), intent(in)              :: name
     integer :: err
     integer :: unit, b, d, k, j, i, Nblocks, ndir, ni1, ni2, nj1, nj2, nk1, nk2, cerr
-    character(len=:), allocatable :: name
 
     Nblocks = size(orion%block)
 
@@ -89,9 +123,6 @@ contains
         'is written in ascii only. Nothing is written.'
       return
     endif
-    ! A name with no extension (the extension of the file, not a dot of a directory of the path) gets .p3d
-    name = trim(filename)
-    if (index(name(index(name,'/',back=.true.)+1:),'.') == 0) name = name//'.p3d'
     open(newunit=unit,file=name,iostat=err)
     if (err /= 0) then
       write(stderr,'(A,I0,A)') 'PLOT3D WRITE ERROR: cannot open the file (iostat = ', err, '). Nothing is written.'
@@ -150,7 +181,7 @@ contains
       close(unit)
     end subroutine write_failed
 
-  endfunction p3d_write_multiblock
+  endfunction write_file
 
 
   ! Read a PLOT3D grid file into the ORION data structure. The layout is detected from

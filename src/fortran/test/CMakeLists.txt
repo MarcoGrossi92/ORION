@@ -12,6 +12,13 @@ set(EXECUTABLE_OUTPUT_PATH "${CMAKE_SOURCE_DIR}/bin/test")
 # Runtime directory shared by the integration tests.
 set(TEST_RUNTIME_DIR "${CMAKE_BINARY_DIR}/test-runtime")
 file(MAKE_DIRECTORY "${TEST_RUNTIME_DIR}")
+# It is emptied before the tests: the VTK writer writes over the outputs of an earlier run in block files of other names.
+file(WRITE "${CMAKE_BINARY_DIR}/empty-test-runtime.cmake"
+     "file(REMOVE_RECURSE \"${TEST_RUNTIME_DIR}\")\nfile(MAKE_DIRECTORY \"${TEST_RUNTIME_DIR}\")\n")
+if(BUILD_TESTING)
+  add_test(NAME ORION.empty_runtime COMMAND ${CMAKE_COMMAND} -P "${CMAKE_BINARY_DIR}/empty-test-runtime.cmake")
+  set_tests_properties(ORION.empty_runtime PROPERTIES FIXTURES_SETUP runtime)
+endif()
 
 foreach(TEST ${TESTS})
 
@@ -44,6 +51,7 @@ foreach(TEST ${TESTS})
       ORION.${EXE_NAME}
       PROPERTIES
         WORKING_DIRECTORY "${TEST_RUNTIME_DIR}"
+        FIXTURES_REQUIRED runtime
     )
   endif()
 
@@ -57,6 +65,8 @@ if(USE_TECIO)
   target_compile_definitions(tecplot_read PRIVATE TECIO)
   target_compile_definitions(tecplot_read_strandid PRIVATE TECIO)
   target_compile_definitions(converter_app PRIVATE TECIO)
+  target_compile_definitions(atomic_write PRIVATE TECIO)
+  target_compile_definitions(atomic_kill PRIVATE TECIO)
 endif()
 
 # converter_app runs the converter (src/fortran/app), whose path it takes from ORION_CONVERTER.
@@ -107,6 +117,7 @@ if(Python3_Interpreter_FOUND AND NUMPY_IMPORT_RESULT EQUAL 0)
     ORION.python_read_p3d
     PROPERTIES
       WORKING_DIRECTORY "${TEST_RUNTIME_DIR}"
+      FIXTURES_REQUIRED runtime
   )
   # The Python reader reads back the Tecplot ASCII file of tecplot_write, which
   # writes it only with TecIO (its binary writes come first).
@@ -119,6 +130,7 @@ if(Python3_Interpreter_FOUND AND NUMPY_IMPORT_RESULT EQUAL 0)
       ORION.python_read_tec
       PROPERTIES
         WORKING_DIRECTORY "${TEST_RUNTIME_DIR}"
+        FIXTURES_REQUIRED runtime
         DEPENDS ORION.tecplot_write
     )
   endif()

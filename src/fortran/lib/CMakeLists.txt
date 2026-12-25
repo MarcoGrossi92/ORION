@@ -1,5 +1,5 @@
 file(GLOB LIBSRC *.f90)
-add_library(ORION ${LIBSRC})
+add_library(ORION ${LIBSRC} orion_fs.c)
 if (USE_TECIO)
   add_compile_definitions(TECIO)
   # The flavour is chosen in the top-level CMakeLists: "tecio" (serial) or

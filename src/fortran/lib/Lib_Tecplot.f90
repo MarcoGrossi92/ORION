@@ -11,6 +11,7 @@ module Lib_Tecplot
   use, intrinsic:: ISO_FORTRAN_ENV, only: stdout => OUTPUT_UNIT, stderr => ERROR_UNIT ! Standard output/error logical units.
   use IR_Precision
   use Lib_ORION_data
+  use Lib_AtomicFile, only: atomic_mode_valid, atomic_part_name, atomic_commit, atomic_abort
   ! The Tecplot ASCII readers read every line whole, whatever its length: a zone header holds the block name
   use strings, only: read_whole_line
   implicit none
@@ -93,9 +94,46 @@ contains
   !> name, as vtk_write_structured_multiblock writes them as field data. They go together and have the same size, and each
   !> name must be one that an auxiliary data item can hold (aux_names_valid): otherwise the function returns 1 and writes
   !> nothing
+  !> \param[in] mode Optional: how the file takes the place of the previous one, 'true' (default), 'nosync' or 'false', as in
+  !> Lib_AtomicFile; another value: the function returns 1 and writes nothing. Unless it is 'false', a write that fails leaves
+  !> the previous file as it was
   !> \return err Error code (0 if successful; 1 for a binary file name whose extension is neither .plt nor .szplt; for a
-  !> binary file, the nonzero status of the first TecIO call that fails, which ends the write and closes the file)
-  function tec_write_structured_multiblock(orion,varnames,filename,Nvars,cycle,fldnames,fldvalues) result(err)
+  !> binary file, the nonzero status of the first TecIO call that fails, which ends the write and closes the file; the errno
+  !> of a complete file that could not take its final name)
+  function tec_write_structured_multiblock(orion,varnames,filename,Nvars,cycle,fldnames,fldvalues,mode) result(err)
+    implicit none
+    type(orion_data), intent(in)              :: orion
+    character(len=*), intent(in), optional    :: varnames
+    character(len=*), intent(in)              :: filename
+    integer, intent(in), optional             :: Nvars
+    integer(I4P), intent(in), optional        :: cycle
+    character(len=*), intent(in), optional    :: fldnames(:)
+    real(R8P), intent(in), optional           :: fldvalues(:)
+    character(len=*), intent(in), optional    :: mode
+    integer :: err
+    character(len=:), allocatable :: part   ! name of the file while it is written
+
+    if (.not.atomic_mode_valid(mode)) then
+      write(stderr,'(A)') 'TECPLOT WRITE ERROR: mode "'//trim(mode)//'" is not true, nosync or false. Nothing is written.'
+      err = 1
+      return
+    endif
+    part = atomic_part_name(filename, mode)
+    err = write_file(orion,varnames,part,Nvars,cycle,fldnames,fldvalues)
+    if (err /= 0) then
+      call atomic_abort(part, filename)
+      return
+    endif
+    err = atomic_commit(part, filename, mode)
+    if (err /= 0) then
+      write(stderr,'(A,I0,A)') 'TECPLOT WRITE ERROR: the file written cannot take its name (errno = ', err, ').'
+      write(stderr,'(A)') 'File: '//trim(filename)
+    endif
+  endfunction tec_write_structured_multiblock
+
+
+  !> Write the file of tec_write_structured_multiblock (same arguments) under the name filename, and close it.
+  function write_file(orion,varnames,filename,Nvars,cycle,fldnames,fldvalues) result(err)
     implicit none
     type(orion_data), intent(in)              :: orion
     character(len=*), intent(in), optional    :: varnames
@@ -660,7 +698,7 @@ contains
     endfunction tec_failed
 #   endif
 
-  endfunction tec_write_structured_multiblock
+  endfunction write_file
 
 
   !> \brief Read ORION structured multiblock data from Tecplot file.

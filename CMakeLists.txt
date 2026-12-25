@@ -2,7 +2,7 @@
 
 cmake_minimum_required(VERSION 3.13)
 
-project (ORION LANGUAGES Fortran CXX)
+project (ORION LANGUAGES Fortran C CXX)
 
 include(CTest)
 
