@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Changes on `main` since `v2.3.0`.
 
+### Added
+
+- `atomic_close` in `Lib_AtomicFile`: closes a unit that was written and returns
+  a nonzero value when the file does not hold all the data. `atomic_took` tells
+  whether the unit took a long formatted record (`atomic_size`: its size).
+
+### Fixed
+
+- A full disk could leave a file cut and the writers return 0, so that the cut
+  file took the place of the previous one. With gfortran a `write`, a `flush`
+  and a `close` whose data do not reach the file can all give the status 0: the
+  Tecplot ASCII, PLOT3D and VTK writers now compare the size of the unit with
+  that of the closed file. With any compiler, `VTK_END_XML` returned the status
+  of its `close` alone: it returns the first nonzero one of its writes, of its
+  reads of the append file and of the `close`, and a nonzero value when the
+  append file does not hold all the arrays. Test `atomic_full`.
+
 ## [2.3.0] - 2026-12-28
 
 ### Added

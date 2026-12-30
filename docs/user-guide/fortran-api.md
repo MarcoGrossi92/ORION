@@ -685,13 +685,18 @@ use Lib_AtomicFile
 part = atomic_part_name('OUTPUT/x.bin', mode)
 open(newunit=u, file=part, form='unformatted', access='stream', status='replace', iostat=err)
 if (err == 0) write(u, iostat=err) x
-if (err == 0) close(u, iostat=err)
+if (err == 0) err = atomic_close(u)                 ! 0, or nonzero when the file does not hold all the data
 if (err == 0) then
   err = atomic_commit(part, 'OUTPUT/x.bin', mode)   ! 0, or the errno
 else
   call atomic_abort(part, 'OUTPUT/x.bin')
 endif
 ```
+
+`atomic_close` closes the unit and compares its size with that of the file. With gfortran a `write`, a `flush` and a `close`
+whose data do not reach a full disk can all give `iostat = 0`: a plain `close` would then let a cut file take the final name.
+For a formatted record that can exceed 4096 characters, take `n = atomic_size(u)` before the `write` (0 for the first record
+of the file) and call `atomic_took(u, n)` after it: a nonzero value tells that the record was lost.
 
 `atomic_clean('OUTPUT/field')` removes the temporary files that a killed run left for the outputs whose names begin with
 `field`, numbered or not.

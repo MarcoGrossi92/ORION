@@ -57,6 +57,9 @@ foreach(TEST ${TESTS})
 
 endforeach()
 
+# atomic_full sets a limit on the size of the files it writes.
+target_sources(atomic_full PRIVATE file_limit.c)
+
 # tecplot_write and tecplot_read_strandid check the files of the binary writer, tecplot_read reads binary files and
 # converter_app converts to and from one only when ORION is built with TecIO; without it converter_app checks that the
 # converter, asked for a binary file, ends with a nonzero exit status.
@@ -67,6 +70,7 @@ if(USE_TECIO)
   target_compile_definitions(converter_app PRIVATE TECIO)
   target_compile_definitions(atomic_write PRIVATE TECIO)
   target_compile_definitions(atomic_kill PRIVATE TECIO)
+  target_compile_definitions(atomic_full PRIVATE TECIO)
 endif()
 
 # converter_app runs the converter (src/fortran/app), whose path it takes from ORION_CONVERTER.

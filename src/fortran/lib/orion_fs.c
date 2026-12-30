@@ -42,6 +42,14 @@ int orion_not_replaceable(const char *path)
   return S_ISREG(st.st_mode) ? 0 : 1;
 }
 
+/* The size of a regular file, or of the one a symbolic link leads to [bytes]; -1 for a pipe, a device, or no file. */
+long long orion_file_size(const char *path)
+{
+  struct stat st;
+  if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return -1;
+  return (long long)st.st_size;
+}
+
 /* Whether name is <stem><anything>.part or <stem><anything>.part.<ext>, ext without a dot. */
 static int is_part(const char *name, const char *stem)
 {

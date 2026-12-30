@@ -5,7 +5,7 @@ module Lib_PLOT3D
   use, intrinsic:: ISO_FORTRAN_ENV, only: stdout => OUTPUT_UNIT, stderr => ERROR_UNIT
   use IR_Precision
   use Lib_ORION_data
-  use Lib_AtomicFile, only: atomic_mode_valid, atomic_part_name, atomic_commit, atomic_abort
+  use Lib_AtomicFile, only: atomic_mode_valid, atomic_part_name, atomic_close, atomic_commit, atomic_abort
   implicit none
   private
 
@@ -92,7 +92,7 @@ contains
     type(orion_data), intent(in)              :: orion
     character(len=*), intent(in)              :: name
     integer :: err
-    integer :: unit, b, d, k, j, i, Nblocks, ndir, ni1, ni2, nj1, nj2, nk1, nk2, cerr
+    integer :: unit, b, d, k, j, i, Nblocks, ndir, ni1, ni2, nj1, nj2, nk1, nk2
 
     Nblocks = size(orion%block)
 
@@ -165,10 +165,9 @@ contains
     enddo
 
     ! The last buffered data reach the file when it is closed: a full disk shows here
-    close(unit,iostat=cerr)
-    if (cerr /= 0) then
-      err = cerr
-      write(stderr,'(A,I0,A)') 'PLOT3D WRITE ERROR: cannot close the file (iostat = ', err, ').'
+    err = atomic_close(unit)
+    if (err /= 0) then
+      write(stderr,'(A,I0,A)') 'PLOT3D WRITE ERROR: the file does not hold all the data (status ', err, ').'
       write(stderr,'(A)') 'File: '//name
     endif
 

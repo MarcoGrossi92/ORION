@@ -5,7 +5,7 @@
 ! The writers of ORION use this module. A writer outside ORION uses it as they do:
 !
 !   part = atomic_part_name(final, mode)
-!   open(newunit=u, file=part, iostat=err, ...); write(u, ..., iostat=err) ...; close(u, iostat=err)
+!   open(newunit=u, file=part, iostat=err, ...); write(u, ..., iostat=err) ...; if (err == 0) err = atomic_close(u)
 !   if (err == 0) then
 !     err = atomic_commit(part, final, mode)
 !   else
@@ -17,18 +17,24 @@
 !   'nosync' temporary file and rename: a crash of the machine may leave a final file whose data had not reached the disk
 !   'false'  the final file is written in place: no space for a second copy is needed, and an interrupted write leaves it broken
 module Lib_AtomicFile
-  use, intrinsic :: ISO_C_BINDING, only: c_int, c_char, c_null_char
+  use, intrinsic :: ISO_C_BINDING, only: c_int, c_long_long, c_char, c_null_char
   implicit none
   private
 
   public :: atomic_mode_valid
   public :: atomic_in_place
   public :: atomic_part_name
+  public :: atomic_close
+  public :: atomic_size
+  public :: atomic_took
   public :: atomic_commit
   public :: atomic_abort
   public :: atomic_clean
   public :: sync_path
   public :: remove_path
+
+  ! atomic_close: data written to the unit are not in the file. The value of EIO: no call gave an errno
+  integer, parameter :: DATA_LOST = 5
 
   interface
     function c_fsync_path(path) bind(C, name='orion_fsync_path') result(err)
@@ -51,6 +57,11 @@ module Lib_AtomicFile
       character(kind=c_char), intent(in) :: path(*)
       integer(c_int) :: yes
     end function c_not_replaceable
+    function c_file_size(path) bind(C, name='orion_file_size') result(bytes)
+      import :: c_long_long, c_char
+      character(kind=c_char), intent(in) :: path(*)
+      integer(c_long_long) :: bytes
+    end function c_file_size
     function c_clean_parts(dir, stem) bind(C, name='orion_clean_parts') result(removed)
       import :: c_int, c_char
       character(kind=c_char), intent(in) :: dir(*), stem(*)
@@ -98,6 +109,65 @@ contains
       part = part//'.part'
     endif
   end function atomic_part_name
+
+  ! Close a unit that was written; 0, or a nonzero value when the close fails or the file does not hold all the data written.
+  ! The run-time library of gfortran does not give the error of a buffer that could not reach the file (a full disk, a quota):
+  ! the write, the flush and the close end with the status 0, and the file is cut. The size of the unit, which counts the
+  ! buffer, is then larger than that of the closed file; smaller, when the data lost are of a formatted record longer than
+  ! half the buffer, after which the unit takes nothing more (atomic_took).
+  function atomic_close(unit) result(err)
+    integer, intent(in) :: unit
+    integer :: err, ios
+    integer(c_long_long) :: written, held
+    character(len=4096) :: name
+    logical :: named
+    named = .false.
+    written = -1
+    inquire(unit=unit, named=named, name=name, size=written, iostat=ios)
+    if (ios /= 0) written = -1
+    close(unit, iostat=err)
+    if (err /= 0 .or. .not.named .or. written < 0) return
+    ! -1: a pipe or a device, whose size says nothing
+    held = c_file_size(trim(name)//c_null_char)
+    if (held < 0) return
+#ifdef __GFORTRAN__
+    if (held /= written) err = DATA_LOST
+#else
+    ! Another run-time library may leave its buffer out of the size of the unit, and gives the errors of its writes
+    if (held < written) err = DATA_LOST
+#endif
+  end function atomic_close
+
+  ! Whether a unit took the record just written, for the formatted records that may be longer than half the buffer of gfortran
+  ! (4096 characters), or that follow one: size is the size of the unit before the record (atomic_size), and after it on
+  ! return. 0, or a nonzero value when the unit did not grow: with gfortran such a record can be lost with the status 0.
+  function atomic_took(unit, size) result(err)
+    integer, intent(in)                 :: unit
+    integer(c_long_long), intent(inout) :: size
+    integer :: err
+    integer(c_long_long) :: before
+    err = 0
+    before = size
+    size = atomic_size(unit)
+#ifdef __GFORTRAN__
+    if (before >= 0 .and. size >= 0 .and. size <= before) err = DATA_LOST
+#endif
+  end function atomic_took
+
+  ! Size of a connected unit [bytes]; -1 when it has none (a pipe, a device).
+  function atomic_size(unit) result(size)
+    integer, intent(in) :: unit
+    integer(c_long_long) :: size
+    integer :: ios
+    logical :: named
+    character(len=4096) :: name
+    size = -1
+    inquire(unit=unit, named=named, name=name, iostat=ios)
+    if (ios /= 0 .or. .not.named) return
+    if (c_file_size(trim(name)//c_null_char) < 0) return
+    inquire(unit=unit, size=size, iostat=ios)
+    if (ios /= 0) size = -1
+  end function atomic_size
 
   ! Put the closed file part in the place of final. On an error part is removed, final is untouched, and the errno is returned.
   function atomic_commit(part, final, mode) result(err)

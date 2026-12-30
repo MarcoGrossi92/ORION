@@ -4614,6 +4614,7 @@ contains
   !> E_IO = VTK_END_XML()
   !>```
   !---------------------------------------------------------------------------------------------------------------------------------
+  use Lib_AtomicFile, only: atomic_close, atomic_size, atomic_took
   implicit none
   integer(I4P), intent(INOUT), optional:: cf       !> Current file index (for concurrent files IO).
   integer(I4P)::                          E_IO     !> Input/Output inquiring flag: $0$ if IO is done, $> 0$ if IO is not done.
@@ -4628,6 +4629,9 @@ contains
   character(len=:), allocatable::         var64    !> Variable encoded in base64.
   integer(I4P)::                          rf       !> Real file index.
   integer(I8P)::                          Nvarp    !> Dimension of varp, packed data.
+  integer(I8P)::                          length   !> Size of the unit, before and after its last record.
+  integer(I8P)::                          appended !> Bytes of the AppendedData, as the offsets count them.
+  integer(I4P)::                          first    !> First nonzero status of the writes and of the reads of the append file.
 #ifdef HUGE
   integer(I8P)::                          N_v      !> Vector dimension.
   integer(I8P)::                          n1       !> Counter.
@@ -4639,6 +4643,7 @@ contains
 
   !---------------------------------------------------------------------------------------------------------------------------------
   E_IO = -1_I4P
+  first = 0_I4P
   rf = f
   if (present(cf)) then
     rf = cf ; f = cf
@@ -4647,87 +4652,125 @@ contains
   case(ascii)
     vtk(rf)%indent = vtk(rf)%indent - 2
     write(unit=vtk(rf)%u,fmt='(A)',iostat=E_IO)repeat(' ',vtk(rf)%indent)//'</'//trim(vtk(rf)%topology)//'>'
+    call keep()
+    length = atomic_size(vtk(rf)%u)
     write(unit=vtk(rf)%u,fmt='(A)',iostat=E_IO)'</VTKFile>'
+    call keep()
+    ! Each array is one record: a unit that lost one takes no other
+    E_IO = atomic_took(vtk(rf)%u,length)
+    call keep()
   case(raw,bin_app)
     vtk(rf)%indent = vtk(rf)%indent - 2
     write(unit  =vtk(rf)%u, iostat=E_IO)repeat(' ',vtk(rf)%indent)//'</'//trim(vtk(rf)%topology)//'>'//end_rec
+    call keep()
     if (vtk(rf)%f==raw) then
       write(unit  =vtk(rf)%u, iostat=E_IO)repeat(' ',vtk(rf)%indent)//'<AppendedData encoding="raw">'//end_rec
+      call keep()
     else
       write(unit  =vtk(rf)%u, iostat=E_IO)repeat(' ',vtk(rf)%indent)//'<AppendedData encoding="base64">'//end_rec
+      call keep()
     endif
     write(unit  =vtk(rf)%u, iostat=E_IO)'_'
+    call keep()
     endfile(unit=vtk(rf)%ua,iostat=E_IO)
     rewind(unit =vtk(rf)%ua,iostat=E_IO)
+    ! The arrays read back are counted as they were written: an append file that lost its end (a full disk) has fewer
+    appended = vtk(rf)%ioffset
+    vtk(rf)%ioffset = 0_I8P
     do
       read(unit=vtk(rf)%ua,iostat=E_IO,end=100)vtk(rf)%N_Byte,var_type,N_v
+      call vtk(rf)%byte_update(N_Byte=vtk(rf)%N_Byte)
       select case(var_type)
       case('R8')
         allocate(v_R8(1:N_v))
         read(unit =vtk(rf)%ua,iostat=E_IO)(v_R8(n1),n1=1,N_v)
+        call keep()
         if (vtk(rf)%f==raw) then
           write(unit=vtk(rf)%u,iostat=E_IO)int(vtk(rf)%N_Byte,I4P),(v_R8(n1),n1=1,N_v)
+          call keep()
         else
           call pack_data(a1=[int(vtk(rf)%N_Byte,I4P)],a2=v_R8,packed=varp)
           call b64_encode(n=varp,code=var64) ; deallocate(varp)
-          write(unit=vtk(rf)%u,iostat=E_IO)var64 ; deallocate(var64)
+          write(unit=vtk(rf)%u,iostat=E_IO)var64
+          call keep()
+          deallocate(var64)
         endif
         deallocate(v_R8)
       case('R4')
         allocate(v_R4(1:N_v))
         read(unit =vtk(rf)%ua,iostat=E_IO)(v_R4(n1),n1=1,N_v)
+        call keep()
         if (vtk(rf)%f==raw) then
           write(unit=vtk(rf)%u,iostat=E_IO)int(vtk(rf)%N_Byte,I4P),(v_R4(n1),n1=1,N_v)
+          call keep()
         else
           call pack_data(a1=[int(vtk(rf)%N_Byte,I4P)],a2=v_R4,packed=varp)
           call b64_encode(n=varp,code=var64) ; deallocate(varp)
-          write(unit=vtk(rf)%u,iostat=E_IO)var64 ; deallocate(var64)
+          write(unit=vtk(rf)%u,iostat=E_IO)var64
+          call keep()
+          deallocate(var64)
         endif
         deallocate(v_R4)
       case('I8')
         allocate(v_I8(1:N_v))
         read(unit =vtk(rf)%ua,iostat=E_IO)(v_I8(n1),n1=1,N_v)
+        call keep()
         if (vtk(rf)%f==raw) then
           write(unit=vtk(rf)%u,iostat=E_IO)int(vtk(rf)%N_Byte,I4P),(v_I8(n1),n1=1,N_v)
+          call keep()
         else
           call pack_data(a1=[int(vtk(rf)%N_Byte,I4P)],a2=v_I8,packed=varp)
           call b64_encode(n=varp,code=var64) ; deallocate(varp)
-          write(unit=vtk(rf)%u,iostat=E_IO)var64 ; deallocate(var64)
+          write(unit=vtk(rf)%u,iostat=E_IO)var64
+          call keep()
+          deallocate(var64)
         endif
         deallocate(v_I8)
       case('I4')
         allocate(v_I4(1:N_v))
         read(unit =vtk(rf)%ua,iostat=E_IO)(v_I4(n1),n1=1,N_v)
+        call keep()
         if (vtk(rf)%f==raw) then
           write(unit=vtk(rf)%u,iostat=E_IO)int(vtk(rf)%N_Byte,I4P),(v_I4(n1),n1=1,N_v)
+          call keep()
         else
           Nvarp=size(transfer([int(vtk(rf)%N_Byte,I4P),v_I4],varp),kind=I8P)
           if (allocated(varp)) deallocate(varp); allocate(varp(1:Nvarp))
           varp = transfer([int(vtk(rf)%N_Byte,I4P),v_I4],varp)
           call b64_encode(n=varp,code=var64) ; deallocate(varp)
-          write(unit=vtk(rf)%u,iostat=E_IO)var64 ; deallocate(var64)
+          write(unit=vtk(rf)%u,iostat=E_IO)var64
+          call keep()
+          deallocate(var64)
         endif
         deallocate(v_I4)
       case('I2')
         allocate(v_I2(1:N_v))
         read(unit =vtk(rf)%ua,iostat=E_IO)(v_I2(n1),n1=1,N_v)
+        call keep()
         if (vtk(rf)%f==raw) then
           write(unit=vtk(rf)%u,iostat=E_IO)int(vtk(rf)%N_Byte,I4P),(v_I2(n1),n1=1,N_v)
+          call keep()
         else
           call pack_data(a1=[int(vtk(rf)%N_Byte,I4P)],a2=v_I2,packed=varp)
           call b64_encode(n=varp,code=var64) ; deallocate(varp)
-          write(unit=vtk(rf)%u,iostat=E_IO)var64 ; deallocate(var64)
+          write(unit=vtk(rf)%u,iostat=E_IO)var64
+          call keep()
+          deallocate(var64)
         endif
         deallocate(v_I2)
       case('I1')
         allocate(v_I1(1:N_v))
         read(unit =vtk(rf)%ua,iostat=E_IO)(v_I1(n1),n1=1,N_v)
+        call keep()
         if (vtk(rf)%f==raw) then
           write(unit=vtk(rf)%u,iostat=E_IO)int(vtk(rf)%N_Byte,I4P),(v_I1(n1),n1=1,N_v)
+          call keep()
         else
           call pack_data(a1=[int(vtk(rf)%N_Byte,I4P)],a2=v_I1,packed=varp)
           call b64_encode(n=varp,code=var64) ; deallocate(varp)
-          write(unit=vtk(rf)%u,iostat=E_IO)var64 ; deallocate(var64)
+          write(unit=vtk(rf)%u,iostat=E_IO)var64
+          call keep()
+          deallocate(var64)
         endif
         deallocate(v_I1)
       case default
@@ -4740,20 +4783,33 @@ contains
       endselect
     enddo
     100 continue
+    if (first == 0_I4P .and. vtk(rf)%ioffset /= appended) first = 1_I4P
     write(unit=vtk(rf)%u,iostat=E_IO)end_rec
+    call keep()
     write(unit=vtk(rf)%u,iostat=E_IO)repeat(' ',vtk(rf)%indent)//'</AppendedData>'//end_rec
+    call keep()
     write(unit=vtk(rf)%u,iostat=E_IO)'</VTKFile>'//end_rec
+    call keep()
     close(unit=vtk(rf)%ua,iostat=E_IO)
   case(binary)
     vtk(rf)%indent = vtk(rf)%indent - 2
     write(unit=vtk(rf)%u,iostat=E_IO)repeat(' ',vtk(rf)%indent)//'</'//trim(vtk(rf)%topology)//'>'//end_rec
+    call keep()
     write(unit=vtk(rf)%u,iostat=E_IO)'</VTKFile>'//end_rec
+    call keep()
   endselect
-  close(unit=vtk(rf)%u,iostat=E_IO)
+  ! The status of the function is the first that failed
+  E_IO = atomic_close(vtk(rf)%u)
+  call keep()
+  E_IO = first
   call vtk_update(act='remove',cf=rf,Nvtk=Nvtk,vtk=vtk)
   f = rf
   if (present(cf)) cf = rf
   return
+  contains
+    subroutine keep()
+      if (first == 0_I4P) first = E_IO
+    end subroutine keep
   !---------------------------------------------------------------------------------------------------------------------------------
   endfunction VTK_END_XML
 
@@ -4952,6 +5008,7 @@ contains
   !---------------------------------------------------------------------------------------------------------------------------------
   !> Function for finalizing the VTM-XML file.
   !---------------------------------------------------------------------------------------------------------------------------------
+  use Lib_AtomicFile, only: atomic_close
   implicit none
   integer(I4P):: E_IO !> Input/Output inquiring flag: $0$ if IO is done, $> 0$ if IO is not done.
   !---------------------------------------------------------------------------------------------------------------------------------
@@ -4962,7 +5019,7 @@ contains
   write(unit=vtm%u,fmt='(A)',iostat=E_IO)repeat(' ',vtm%indent)//'</vtkMultiBlockDataSet>'
   write(unit=vtm%u,fmt='(A)',iostat=E_IO)'</VTKFile>'
   if (E_IO == 0) then
-    close(unit=vtm%u,iostat=E_IO)
+    E_IO = atomic_close(vtm%u)
   else
     close(unit=vtm%u)
   endif

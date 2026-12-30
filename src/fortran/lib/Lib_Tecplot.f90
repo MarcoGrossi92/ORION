@@ -11,7 +11,8 @@ module Lib_Tecplot
   use, intrinsic:: ISO_FORTRAN_ENV, only: stdout => OUTPUT_UNIT, stderr => ERROR_UNIT ! Standard output/error logical units.
   use IR_Precision
   use Lib_ORION_data
-  use Lib_AtomicFile, only: atomic_mode_valid, atomic_part_name, atomic_commit, atomic_abort
+  use Lib_AtomicFile, only: atomic_mode_valid, atomic_part_name, atomic_close, atomic_commit, atomic_abort, &
+                            atomic_size, atomic_took
   ! The Tecplot ASCII readers read every line whole, whatever its length: a zone header holds the block name
   use strings, only: read_whole_line
   implicit none
@@ -160,6 +161,7 @@ contains
     character(500)::          tecvarlocstr        !< Tecplot string of variables location.
     integer, allocatable::    tecnull(:)          !< Tecplot null array.
     integer::                 tecunit             !< Free logic unit of tecplot file.
+    integer(I8P)::            length              !< Size of the file before and after a long record.
     integer::                 Debug      = 0
     integer::                 VIsDouble  = 0
     integer::                 FileType   = 0
@@ -340,7 +342,10 @@ contains
         write(stderr,'(A)') 'File: '//trim(filename)
         return
       endif
+      ! The names of the variables are one record, which can be long. It begins the file, whatever a previous one holds
+      length = 0_I8P
       write(tecunit,'(A)',iostat=err)trim(tecvarname)
+      if (err == 0) err = atomic_took(tecunit,length)
       if (err /= 0) then
         call ascii_failed()
         return
@@ -385,9 +390,9 @@ contains
         enddo
       endif
       ! The last buffered data reach the file when it is closed: a full disk shows here
-      close(tecunit,iostat=err)
+      err = atomic_close(tecunit)
       if (err /= 0) then
-        write(stderr,'(A,I0,A)') 'TECPLOT WRITE ERROR: cannot close the file (iostat = ', err, ').'
+        write(stderr,'(A,I0,A)') 'TECPLOT WRITE ERROR: the file does not hold all the data (status ', err, ').'
         write(stderr,'(A)') 'File: '//trim(filename)
         return
       endif
@@ -586,7 +591,9 @@ contains
         write(timestr,FR_P) time_
         teczoneheader = trim(teczoneheader)//', SOLUTIONTIME='//trim(adjustl(timestr))
         if (time_accurate) teczoneheader = trim(teczoneheader)//', STRANDID='//trim(str(.true.,b))
+        length = atomic_size(tecunit)
         write(tecunit,'(A)',iostat=err)trim(teczoneheader)
+        if (err == 0) err = atomic_took(tecunit,length)
         if (err /= 0) return
         do d=1,ndir
           write(tecunit,FR_P,iostat=err)(((orion%block(b)%mesh(d,i,j,k),i=ni1,ni2),j=nj1,nj2),k=nk1,nk2)
